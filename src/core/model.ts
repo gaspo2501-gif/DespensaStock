@@ -142,6 +142,8 @@ export interface Purchase {
   paidAmount: number;
   /** Parte del ingreso cubierta con saldo a favor que tenías con el proveedor. */
   creditApplied?: number;
+  /** El total se cargó a mano (modo "solo cantidades + total del pedido"). */
+  manualTotal?: boolean;
   itemsCount: number;
   status: Status;
 }
