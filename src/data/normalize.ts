@@ -169,7 +169,7 @@ export function normPurchase(id: string, d: Raw): Purchase {
   const paid = d.paidAmount !== undefined ? n(d.paidAmount) : d.paymentStatus === 'PAID' ? total : 0;
   return {
     id, date: dateOf(d), createdAt: createdIso(d), loc: locOf(d.locationId), providerId: d.providerId || '',
-    providerName: d.providerName || 'Proveedor', total, paidAmount: paid, creditApplied: typeof d.creditApplied === 'number' ? d.creditApplied : undefined, manualTotal: d.orderTotalManual === true || undefined, itemsCount: n(d.totalItemsCount ?? d.itemsCount),
+    providerName: d.providerName || 'Proveedor', total, paidAmount: paid, creditApplied: typeof d.creditApplied === 'number' ? d.creditApplied : undefined, manualTotal: d.orderTotalManual === true || undefined, itemsTotal: typeof d.itemsTotal === 'number' ? d.itemsTotal : undefined, itemsCount: n(d.totalItemsCount ?? d.itemsCount),
     status: statusOf(d),
   };
 }

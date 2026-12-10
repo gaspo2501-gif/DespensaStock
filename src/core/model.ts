@@ -144,6 +144,8 @@ export interface Purchase {
   creditApplied?: number;
   /** El total se cargó a mano (modo "solo cantidades + total del pedido"). */
   manualTotal?: boolean;
+  /** Suma de los productos, cuando el total se cargó a mano. */
+  itemsTotal?: number;
   itemsCount: number;
   status: Status;
 }

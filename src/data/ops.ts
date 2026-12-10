@@ -433,29 +433,30 @@ export async function transferStockBatch(args: { from: Loc; lines: { product: Pr
 }
 
 /* ============================ COMPRAS ============================ */
-/** send: unidades que se mandan directo a la otra sucursal (reparto del ingreso). */
-export interface PurchaseLine { product: Product; qty: number; unitCost: number; margin: number; price: number; suggested: number; send?: number }
+/**
+ * send: unidades que se mandan directo a la otra sucursal (reparto del ingreso).
+ * packCost/packUnits: el costo tal como se cargó (ej. $24.000 por 24 unidades); unitCost ya viene dividido.
+ */
+export interface PurchaseLine { product: Product; qty: number; unitCost: number; margin: number; price: number; suggested: number; send?: number; packCost?: number; packUnits?: number }
 
 /**
- * orderTotal: total del pedido cargado a mano ("solo cantidades + total"). En ese modo las líneas
- * vienen sin costo ni precio (unitCost 0, price 0): entra el stock y no se tocan costos ni precios;
- * el total del pedido es lo que queda en la cuenta del proveedor.
+ * orderTotal: total de la factura cargado a mano. Es lo que queda en la cuenta del proveedor aunque
+ * no coincida con la suma de los productos (descuentos, promociones, flete). Los costos de cada
+ * producto se guardan como se cargaron, sin repartir esa diferencia.
  */
 export async function createPurchase(args: { providerId: string; providerName: string; loc: Loc; lines: PurchaseLine[]; paid: number; fund?: Fund; favor?: number; orderTotal?: number }) {
   const { providerId, providerName, loc, lines, paid, fund } = args;
   if (!providerId) throw new UserError('Elegí el proveedor.');
   if (!lines.length) throw new UserError('Agregá al menos un producto.');
   const manual = typeof args.orderTotal === 'number';
-  if (manual && !(args.orderTotal! > 0)) throw new UserError('Escribí el total del pedido.');
-  const bad = manual
-    ? lines.find((l) => !(l.qty > 0) || Math.round(l.qty) !== l.qty)
-    : lines.find((l) => !(l.qty > 0) || !(l.unitCost > 0) || !(l.price > 0));
-  if (bad) throw new UserError(manual ? `Revisá la cantidad de “${bad.product.name}”.` : `Revisá cantidad, costo y precio de “${bad.product.name}”.`);
+  if (manual && !(args.orderTotal! > 0)) throw new UserError('El total de la factura tiene que ser mayor a $0.');
+  const bad = lines.find((l) => !(l.qty > 0) || !(l.unitCost > 0) || !(l.price > 0));
+  if (bad) throw new UserError(`Revisá cantidad, costo y precio de “${bad.product.name}”.`);
   const badSend = lines.find((l) => l.send !== undefined && (!(l.send >= 0) || Math.round(l.send) !== l.send || l.send > l.qty));
   if (badSend) throw new UserError(`“${badSend.product.name}”: no podés mandar más de las ${badSend.qty} que entraron.`);
   const other: Loc = loc === 'aimogasta' ? 'olascoaga' : 'aimogasta';
   const groupId = `tgroup_${Date.now()}_${rnd()}`;
-  const itemsTotal = lines.reduce((t, l) => t + l.qty * (manual ? 0 : l.unitCost), 0);
+  const itemsTotal = Math.round(lines.reduce((t, l) => t + l.qty * l.unitCost, 0) * 100) / 100;
   const total = manual ? Math.round(args.orderTotal! * 100) / 100 : itemsTotal;
   if (paid < 0 || paid > total + 0.5) throw new UserError('El pago no puede superar el total del ingreso.');
   if (paid > 0 && !fund) throw new UserError('Elegí de dónde salió la plata del pago.');
@@ -473,17 +474,12 @@ export async function createPurchase(args: { providerId: string; providerName: s
     paymentStatus: status, paidAmount: covered, pendingAmount: pending,
   };
   if (creditApplied > 0) pur.creditApplied = creditApplied;
-  if (manual) pur.orderTotalManual = true;
+  if (manual) { pur.orderTotalManual = true; pur.itemsTotal = itemsTotal; }
   if (paid > 0 && fund) pur.paidFrom = fund;
   b.set(doc(db, 'purchases', purchaseId), pur);
   for (const l of lines) {
     const iid = `pitem_${Date.now()}_${rnd()}`;
-    const item: Record<string, any> = manual ? {
-      // Solo cantidad: no cambia el costo ni el precio del producto.
-      id: iid, productId: l.product.id, barcode: l.product.barcode, name: l.product.name, brand: l.product.brand || '',
-      presentation: l.product.presentation || '', category: l.product.category || 'Otros', providerId, providerName, purchaseId,
-      quantity: l.qty, unitCost: 0, totalCost: 0, costNotLoaded: true, finalSalePrice: l.product.price || 0, purchaseDate: ts(), locationId: loc,
-    } : {
+    const item: Record<string, any> = {
       id: iid, productId: l.product.id, barcode: l.product.barcode, name: l.product.name, brand: l.product.brand || '',
       presentation: l.product.presentation || '', category: l.product.category || 'Otros', providerId, providerName, purchaseId,
       quantity: l.qty, unitCost: l.unitCost, totalCost: l.qty * l.unitCost, newCost: l.unitCost, suggestedSalePrice: l.suggested,
@@ -491,6 +487,7 @@ export async function createPurchase(args: { providerId: string; providerName: s
     };
     if (typeof l.product.cost === 'number') item.previousCost = l.product.cost;
     if (typeof l.product.price === 'number') item.previousSalePrice = l.product.price;
+    if (l.packUnits && l.packUnits > 1 && l.packCost) { item.packCost = l.packCost; item.packUnits = l.packUnits; }
     const send = l.send || 0;
     if (send > 0) { item.sentToOther = send; item.sentToLocationId = other; }
     b.set(doc(db, 'purchase_items', iid), item);
@@ -506,7 +503,7 @@ export async function createPurchase(args: { providerId: string; providerName: s
     const delta = { aimogasta: 0, olascoaga: 0 }; delta[loc] = l.qty - send; delta[other] = send;
     b.update(doc(db, 'products', l.product.id), {
       ...deltaStockUpdate2(l.product, delta),
-      ...(manual ? {} : { currentCost: l.unitCost, lastCost: l.unitCost, costPrice: l.unitCost, salePrice: l.price }),
+      currentCost: l.unitCost, lastCost: l.unitCost, costPrice: l.unitCost, salePrice: l.price,
       lastPurchaseDate: ts(), lastSupplierId: providerId, lastSupplierName: providerName, updatedAt: ts(),
     });
   }

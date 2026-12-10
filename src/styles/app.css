@@ -153,7 +153,7 @@ details summary{cursor:pointer;font-weight:600}
 .ds-confirm{width:100%;padding:15px;font-size:1.05rem;border-radius:10px}
 
 /* Ingreso de mercadería */
-.ds-pline{display:grid;grid-template-columns:minmax(160px,1.4fr) 80px 130px minmax(230px,1.2fr) 130px 36px;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.ds-pline{display:grid;grid-template-columns:minmax(150px,1.3fr) 72px 200px minmax(220px,1.1fr) 120px 36px;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .ds-margins{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
 .ds-margins button{border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:4px 8px;font-weight:700;font-size:.82rem}
 .ds-margins button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
@@ -184,6 +184,7 @@ details summary{cursor:pointer;font-weight:600}
   .show-m{display:block}
   .ds-pline{grid-template-columns:1fr 1fr;row-gap:8px}
   .ds-pline .pn{grid-column:1/-1}
+  .ds-pline .ds-costcell{grid-column:1/-1}
   .ds-cart-line{grid-template-columns:1fr auto;}
   .ds-toasts{bottom:calc(76px + env(safe-area-inset-bottom,0px))}
   .ds-root h1{font-size:1.35rem}
@@ -202,3 +203,8 @@ input.bad{border-color:var(--danger)!important;background:var(--danger-soft)}
 .ds-splitopt input{width:18px;height:18px;margin-top:2px;flex:none}
 .ds-sendrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
 .ds-sendrow input{width:64px!important;min-width:0;flex:none;text-align:center;padding:4px 6px}
+
+/* Ingreso: costo por bulto (costo + unidades que trae) */
+.ds-costper{display:flex;align-items:center;gap:4px}
+.ds-costper input{min-width:0;flex:1}
+.ds-costper input[id^="pu-"]{width:52px!important;flex:none;text-align:center;padding-left:4px;padding-right:4px}
