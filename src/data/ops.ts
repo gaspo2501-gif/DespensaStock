@@ -518,6 +518,67 @@ export async function createPurchase(args: { providerId: string; providerName: s
   return { purchaseId, total, paid, creditApplied, queued: r === 'queued' };
 }
 
+/**
+ * Pasar a la otra sucursal unidades de un ingreso ya confirmado, en cualquier momento.
+ * Queda anotado en cada producto del ingreso (sentToOther), igual que el reparto al confirmar,
+ * así anular el ingreso sigue descontando de cada sucursal lo que corresponde.
+ */
+export async function sendPurchaseUnits(args: { purchaseId: string; lines: { itemId: string; qty: number }[] }) {
+  const { purchaseId } = args;
+  if (!isOnline()) throw new UserError('Para pasar stock entre sucursales hace falta conexión.');
+  const lines = args.lines.filter((l) => l.qty > 0);
+  if (!lines.length) throw new UserError('Poné cuántas unidades pasás de al menos un producto.');
+  if (lines.some((l) => Math.round(l.qty) !== l.qty)) throw new UserError('Las cantidades tienen que ser números enteros.');
+  const date = getArgentinaToday(); const iso = nowIso();
+  const groupId = `tgroup_${Date.now()}_${rnd()}`;
+  let units = 0; let to: Loc = 'olascoaga';
+  await runTransaction(db, async (tx: any) => {
+    const pRef = doc(db, 'purchases', purchaseId);
+    const pSnap = await tx.get(pRef);
+    if (!pSnap.exists()) throw new UserError('No se encontró el ingreso.');
+    const pd = pSnap.data();
+    if (pd.status === 'CANCELLED') throw new UserError('Este ingreso está anulado.');
+    const loc: Loc = pd.locationId === 'olascoaga' ? 'olascoaga' : 'aimogasta';
+    to = loc === 'aimogasta' ? 'olascoaga' : 'aimogasta';
+    const itemSnaps: any[] = [];
+    for (const l of lines) itemSnaps.push(await tx.get(doc(db, 'purchase_items', l.itemId)));
+    const byProd = new Map<string, { qty: number; name: string; barcode: string }>();
+    itemSnaps.forEach((s, i) => {
+      if (!s.exists() || s.data().purchaseId !== purchaseId) throw new UserError('Un producto no pertenece a este ingreso.');
+      const d = s.data(); const left = (Number(d.quantity) || 0) - (Number(d.sentToOther) || 0);
+      if (lines[i].qty > left) throw new UserError(`“${d.name}”: de este ingreso quedan ${left} para pasar.`);
+      const x = byProd.get(d.productId) || { qty: 0, name: d.name, barcode: d.barcode || '' };
+      x.qty += lines[i].qty; byProd.set(d.productId, x);
+    });
+    const keys = [...byProd.keys()];
+    const prodSnaps: any[] = [];
+    for (const k of keys) prodSnaps.push(await tx.get(doc(db, 'products', k)));
+    const stocks = prodSnaps.map((s, i) => {
+      const x = byProd.get(keys[i])!;
+      if (!s.exists()) throw new UserError(`No se encontró “${x.name}”.`);
+      const st = rawStock(s.data());
+      if (st[loc] < x.qty) throw new UserError(`“${x.name}”: en ${LOCS[loc]} hay ${st[loc]} y querés pasar ${x.qty}.`);
+      return st;
+    });
+    prodSnaps.forEach((s, i) => {
+      const x = byProd.get(keys[i])!; const st = stocks[i];
+      tx.update(s.ref, { ...fullStockUpdate({ ...st, [loc]: st[loc] - x.qty, [to]: st[to] + x.qty }), updatedAt: ts() });
+      const tid = `trans_${Date.now()}_${i}_${rnd()}`;
+      tx.set(doc(db, 'stock_transfers', tid), {
+        id: tid, groupId, purchaseId, date, productId: keys[i], barcode: x.barcode, productName: x.name, quantity: x.qty,
+        sourceLocationId: loc, sourceLocationName: LOCS[loc], destinationLocationId: to, destinationLocationName: LOCS[to],
+        notes: 'Pasado desde el ingreso de ' + (pd.providerName || 'proveedor'), createdAtIso: iso, createdAt: ts(),
+      });
+      units += x.qty;
+    });
+    itemSnaps.forEach((s, i) => {
+      const d = s.data();
+      tx.update(s.ref, { sentToOther: (Number(d.sentToOther) || 0) + lines[i].qty, sentToLocationId: to });
+    });
+  });
+  return { units, to };
+}
+
 export async function cancelPurchase(purchaseId: string, reason: string) {
   if (!isOnline()) throw new UserError('Para anular un ingreso hace falta conexión.');
   if (!reason.trim()) throw new UserError('Escribí el motivo de la anulación.');

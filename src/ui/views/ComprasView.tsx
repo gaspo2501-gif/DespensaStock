@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { DEFAULT_MARGIN, Fund, FUND_LABEL, LOCS, MARGINS, otherLoc, PAY_FUNDS, Product } from '../../core/model';
+import { DEFAULT_MARGIN, Fund, FUND_LABEL, Loc, LOCS, MARGINS, otherLoc, PAY_FUNDS, Product, PurchaseItem } from '../../core/model';
 import { fdate, money, parseAmount, priceFromCost, providerAccount, purchaseState } from '../../core/calc';
 import { useData } from '../../data/DataContext';
-import { cancelPurchase, createPurchase } from '../../data/ops';
+import { cancelPurchase, createPurchase, sendPurchaseUnits } from '../../data/ops';
 import { AmountInput, Icon, LocName, Modal, useRun, useToast } from '../common';
 import { ProductFormModal } from '../ProductForm';
 import { ScannerModal } from '../SaleDetail';
@@ -209,6 +209,59 @@ export const ComprasView: React.FC<{ api: ShellApi }> = ({ api }) => {
   );
 };
 
+/** Pasar a la otra sucursal unidades de este ingreso, en cualquier momento después de confirmarlo. */
+const SendUnits: React.FC<{ purchaseId: string; from: Loc; items: PurchaseItem[] }> = ({ purchaseId, from, items }) => {
+  const { data } = useData();
+  const { run, busy } = useRun();
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState<Record<string, string>>({});
+  const to = otherLoc(from);
+  const rows = items.map((i) => {
+    const prod = data.products.find((x) => x.id === i.productId);
+    const left = Math.max(0, i.qty - (i.sent || 0));
+    const stockFrom = prod ? prod.stock[from] : 0;
+    const max = Math.max(0, Math.min(left, stockFrom));
+    const n = Math.round(parseAmount(qty[i.id] || '')) || 0;
+    return { i, prod, left, stockFrom, max, n, bad: n < 0 || n > max };
+  }).filter((r) => r.left > 0);
+  const total = rows.reduce((t, r) => t + (r.n > 0 ? r.n : 0), 0);
+  const anyBad = rows.some((r) => r.bad);
+  const set = (id: string, v: string) => setQty((q) => ({ ...q, [id]: v }));
+  if (!open) return <button id="pd-send-open" className="ds-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setOpen(true)}>Pasar unidades a {LOCS[to]}</button>;
+  return (
+    <div className="ds-panel soft">
+      <b>Pasar unidades a {LOCS[to]}</b>
+      <div className="small muted" style={{ margin: '2px 0 8px' }}>Poné cuántas unidades de cada producto pasan de {LOCS[from]} a {LOCS[to]}. Las que dejes vacías no se mueven.</div>
+      <div className="ds-list">
+        {rows.map((r, k) => (
+          <div className="ds-li ds-tline" key={r.i.id}>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="trunc" style={{ fontWeight: 600 }}>{r.i.name}</div>
+              <div className="small muted">Del ingreso quedan {r.left} por pasar · hoy hay {r.stockFrom} en {LOCS[from]}{r.prod ? ' y ' + r.prod.stock[to] + ' en ' + LOCS[to] : ''}</div>
+              {r.bad && <div className="small" style={{ color: 'var(--danger)', fontWeight: 600 }}>{r.max <= 0 ? 'No hay unidades para pasar.' : 'Podés pasar hasta ' + r.max + '.'}</div>}
+            </div>
+            <div className="ds-row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+              <AmountInput id={'sd-' + k} value={qty[r.i.id] || ''} onChange={(v) => set(r.i.id, v)} placeholder="0" ariaLabel={'Unidades de ' + r.i.name + ' que pasan'} className={r.bad ? 'bad' : ''} />
+              {r.max > 1 && <button className="ds-btn ghost sm" onClick={() => set(r.i.id, String(Math.floor(r.max / 2)))}>Mitad</button>}
+              {r.max > 0 && <button className="ds-btn ghost sm" onClick={() => set(r.i.id, String(r.max))}>Todo</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="ds-row spread" style={{ marginTop: 10 }}>
+        <span className="muted">{total > 0 ? <><b className="num">{total}</b> {total === 1 ? 'unidad pasa' : 'unidades pasan'} a {LOCS[to]}</> : ''}</span>
+        <div className="ds-row">
+          <button className="ds-btn ghost" onClick={() => { setOpen(false); setQty({}); }}>Cancelar</button>
+          <button id="pd-send" className="ds-btn pri" disabled={busy || !total || anyBad}
+            onClick={() => run(() => sendPurchaseUnits({ purchaseId, lines: rows.filter((r) => r.n > 0).map((r) => ({ itemId: r.i.id, qty: r.n })) }),
+              (res) => 'Listo: ' + res.units + (res.units === 1 ? ' unidad pasó a ' : ' unidades pasaron a ') + LOCS[res.to] + '.')
+              .then((res) => { if (res) { setQty({}); setOpen(false); } })}>{busy ? 'Pasando…' : 'Pasar unidades'}</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const PurchaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onClose }) => {
   const { data } = useData();
   const { run, busy } = useRun();
@@ -228,7 +281,8 @@ const PurchaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onC
         <thead><tr><th>Producto</th><th className="r">Cant.</th><th className="r">Costo</th><th className="r">Antes</th><th className="r">Margen</th><th className="r">Precio</th>{anySent && <th className="r">A {LOCS[to]}</th>}</tr></thead>
         <tbody>{items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="r num">{i.qty}</td><td className="r num">{i.unitCost > 0 ? money(i.unitCost) : '—'}</td><td className={'r num ' + (i.previousCost && i.unitCost > i.previousCost ? 'down' : 'muted')}>{i.previousCost ? money(i.previousCost) : '—'}</td><td className="r num">{i.margin ? i.margin + '%' : '—'}</td><td className="r num">{money(i.finalSalePrice)}</td>{anySent && <td className="r num">{i.sent || '—'}</td>}</tr>)}</tbody>
       </table></div>
-      {anySent && <div className="small muted">Al confirmar se mandaron {items.reduce((t, i) => t + (i.sent || 0), 0)} unidades a {LOCS[to]}. Si anulás el ingreso, se descuentan de las dos sucursales.</div>}
+      {anySent && <div className="small muted">De este ingreso pasaron {items.reduce((t, i) => t + (i.sent || 0), 0)} unidades a {LOCS[to]}. Si anulás el ingreso, se descuentan de las dos sucursales.</div>}
+      {p.status !== 'CANCELLED' && items.some((i) => i.qty - (i.sent || 0) > 0) && <SendUnits purchaseId={p.id} from={p.loc} items={items} />}
       {p.manualTotal && <div className="small muted">El total se tomó de la factura, cargado a mano{typeof p.itemsTotal === 'number' && p.itemsTotal > 0 ? '. Suma de los productos: ' + money(p.itemsTotal) : ''}{items.some((i) => !(i.unitCost > 0)) ? '. Este ingreso se cargó sin costos por producto' : ''}.</div>}
       <div className="ds-cmp"><span>Total</span><b className="num">{money(p.total)}</b><span>Pagado</span><b className="num">{money(p.paidAmount)}</b></div>
       {pays.length > 0 && <div className="small muted">Pagos: {pays.map((x) => money(x.amount) + ' desde ' + FUND_LABEL[x.fund] + (x.status === 'CANCELLED' ? ' (anulado, la plata volvió)' : '')).join(' · ')}</div>}
